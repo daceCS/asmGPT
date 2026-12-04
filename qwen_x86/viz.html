@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Qwen3.5-0.8B on x86-64 assembly: live breakdown</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --line: #2a2f3a; --text: #e6e8ec; --mute: #9aa3b2; --faint: #6b7383;
+  --accent: #7aa2f7; --lin: #5b8def; --attn: #f0a04b; --mlp: #5fbf7f; --head: #b48ead; --misc: #7d8597; --chosen: #f7d774;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+header { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+.badge { font-size: 12px; color: var(--mute); background: var(--panel2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; }
+.badge b { color: var(--text); font-weight: 600; }
+main { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(340px, 1fr) minmax(380px, 1.15fr); gap: 12px; padding: 12px; height: calc(100vh - 52px); }
+@media (max-width: 1100px) { main { grid-template-columns: 1fr; height: auto; } .col { min-height: 70vh; } }
+.col { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; }
+.col > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--mute); margin: 0; padding: 10px 14px; border-bottom: 1px solid var(--line); font-weight: 600; }
+.scroll { overflow: auto; padding: 12px 14px; flex: 1; min-height: 0; }
+h3 { font-size: 13px; margin: 18px 0 6px; color: var(--text); font-weight: 600; }
+h3:first-child { margin-top: 0; }
+.note { color: var(--mute); font-size: 12px; margin: 2px 0 8px; }
+button { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); color: #0b0d12; border-color: var(--accent); font-weight: 600; }
+button:disabled { opacity: .5; cursor: default; }
+button:focus-visible, textarea:focus-visible, input:focus-visible, .tok:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* chat */
+#msgs { display: flex; flex-direction: column; gap: 12px; }
+.msg { border-radius: 10px; padding: 8px 11px; max-width: 100%; white-space: pre-wrap; word-wrap: break-word; }
+.msg.user { background: #24324d; align-self: flex-end; }
+.msg.bot { background: var(--panel2); border: 1px solid var(--line); }
+.msg .meta { color: var(--faint); font-size: 11.5px; margin-top: 6px; white-space: normal; }
+.tok { cursor: pointer; border-radius: 3px; }
+.tok:hover { background: #2f3a52; }
+.tok.sel { background: var(--chosen); color: #111; }
+details.prompt { font-size: 12px; color: var(--mute); margin-top: 4px; white-space: normal; }
+details.prompt summary { cursor: pointer; }
+.chip { display: inline-block; font-family: var(--mono); font-size: 11px; background: #11141a; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin: 2px 2px 0 0; white-space: pre; }
+.composer { border-top: 1px solid var(--line); padding: 10px 12px; display: grid; gap: 8px; }
+textarea { width: 100%; resize: vertical; min-height: 54px; background: #11141a; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: inherit; }
+.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.row label { color: var(--mute); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+.grow { flex: 1; }
+
+/* inspector */
+.empty { color: var(--faint); padding: 30px 6px; text-align: center; }
+.cand { display: grid; grid-template-columns: 22px minmax(70px, 1.1fr) 2fr 50px 50px; gap: 6px; align-items: center; font-size: 12.5px; padding: 1px 0; }
+.cand.head { color: var(--faint); font-size: 11px; }
+.cand .t { font-family: var(--mono); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.cand .num { text-align: right; font-variant-numeric: tabular-nums; color: var(--mute); }
+.cand.cut { opacity: .45; }
+.cand.chosen .t { color: var(--chosen); font-weight: 700; }
+.bar { height: 10px; background: #11141a; border-radius: 3px; position: relative; overflow: hidden; }
+.bar > i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); border-radius: 3px; }
+.bar > i.s { background: var(--chosen); height: 3px; top: auto; }
+.stack { display: flex; height: 18px; border-radius: 4px; overflow: hidden; margin: 6px 0 8px; background: #11141a; }
+.stack > span { display: block; height: 100%; }
+.sec { display: grid; grid-template-columns: 12px 1fr 64px 46px; gap: 8px; align-items: center; font-size: 12.5px; padding: 2px 4px; border-radius: 4px; cursor: pointer; }
+.sec:hover { background: var(--panel2); }
+.sec .num { text-align: right; font-variant-numeric: tabular-nums; color: var(--mute); }
+.dot { width: 10px; height: 10px; border-radius: 2px; }
+.norms { display: flex; align-items: flex-end; gap: 3px; height: 90px; padding-top: 4px; }
+.norms > div { flex: 1; border-radius: 2px 2px 0 0; cursor: pointer; min-height: 2px; }
+.legend { display: flex; gap: 12px; font-size: 11.5px; color: var(--mute); margin-top: 4px; flex-wrap: wrap; }
+.legend span::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; background: var(--c); }
+
+/* right column */
+.tabs { display: flex; border-bottom: 1px solid var(--line); }
+.tabs button { border: 0; border-radius: 0; background: none; padding: 10px 14px; color: var(--mute); text-transform: uppercase; letter-spacing: .06em; font-size: 12.5px; font-weight: 600; }
+.tabs button[aria-selected="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.card { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.card .v { font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.card .k { color: var(--mute); font-size: 12px; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+td, th { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--mute); font-weight: 600; }
+td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--mono); font-size: 12px; }
+.layer { display: grid; grid-template-columns: 34px 1fr 80px; gap: 8px; align-items: center; padding: 3px 8px; border-radius: 5px; cursor: pointer; font-size: 12.5px; border-left: 4px solid var(--c); margin-bottom: 2px; background: var(--panel2); }
+.layer:hover, .layer.sel { outline: 1px solid var(--c); }
+.layer .num { text-align: right; color: var(--mute); font-variant-numeric: tabular-nums; }
+.routines { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+.routines button { font-family: var(--mono); font-size: 12px; padding: 2px 8px; }
+.routines button.rel { border-color: var(--chosen); }
+.routines button.sel { background: var(--accent); color: #0b0d12; }
+#about { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; font-size: 13px; }
+#code { font-family: var(--mono); font-size: 12px; line-height: 1.5; background: #0b0d12; border: 1px solid var(--line); border-radius: 8px; overflow: auto; flex: 1; min-height: 0; margin: 0 14px 12px; }
+#code .ln { display: block; white-space: pre; padding: 0 10px 0 0; }
+#code .ln.hl { background: #1c2740; }
+#code .n { display: inline-block; width: 46px; text-align: right; color: #4a5263; padding-right: 10px; user-select: none; }
+.c-com { color: #6b7a90; } .c-lab { color: #f7d774; font-weight: 600; } .c-dir { color: #c792ea; } .c-op { color: #82aaff; } .c-reg { color: #f78c6c; } .c-num { color: #c3e88d; }
+.hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Qwen3.5-0.8B on hand-written x86-64 assembly</h1>
+  <span class="badge">weights <b>int8</b></span>
+  <span class="badge">threads <b id="b-thr">4</b></span>
+  <span class="badge">speed <b id="b-speed">–</b></span>
+  <span class="badge">context <b id="b-ctx">0</b> / 4096</span>
+</header>
+<main>
+  <section class="col" aria-label="Chat">
+    <h2>Chat</h2>
+    <div class="scroll" id="chat-scroll"><div id="msgs"></div></div>
+    <div class="composer">
+      <textarea id="input" placeholder="Ask something… (Enter to send, Shift+Enter for a new line)" aria-label="Message"></textarea>
+      <div class="row">
+        <label for="temp">temperature <input type="range" id="temp" min="0" max="1.5" step="0.05" value="0.7"> <span id="temp-v">0.70</span></label>
+        <span class="grow"></span>
+        <button id="reset" title="Start a new conversation">New chat</button>
+        <button id="send" class="primary">Send</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="col" aria-label="Token inspector">
+    <h2>This token <span id="follow" class="note" style="text-transform:none;letter-spacing:0;float:right"></span></h2>
+    <div class="scroll" id="insp"><div class="empty">Send a message. Every generated token appears here: what the model considered, how it chose, and where the time went. Click any word of a reply to inspect it.</div></div>
+  </section>
+
+  <section class="col" aria-label="Model and assembly">
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected="true" id="tab-model">Model</button>
+      <button role="tab" aria-selected="false" id="tab-asm">Assembly</button>
+    </div>
+    <div class="scroll" id="pane-model"></div>
+    <div id="pane-asm" class="hidden" style="display:flex;flex-direction:column;flex:1;min-height:0">
+      <div style="padding:12px 14px 0">
+        <div class="note">The engine is one file, <span class="mono">qwen.s</span>. Pick a routine, or click a timing row or layer to jump to the code that ran it.</div>
+        <div class="routines" id="routines"></div>
+        <div id="about"></div>
+      </div>
+      <div id="code" tabindex="0" aria-label="Assembly source"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const fmt = (n, d = 1) => Number(n).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
+const mb = b => fmt(b / 1e6, 1) + ' MB';
+const mil = n => n >= 1e6 ? fmt(n / 1e6, 1) + 'M' : n >= 1e3 ? fmt(n / 1e3, 1) + 'K' : String(n);
+const SEC_COLOR = ['var(--misc)', '#3d6fd6', '#5b8def', '#8fb2f7', '#2c4f9e', '#d9822b', '#f0a04b', '#f6c48e', 'var(--mlp)', '#5a6170', 'var(--head)', '#9aa3b2'];
+let INFO = null, tokens = [], selected = -1, follow = true, busy = false;
+
+// ------------------------------------------------------------------ model tab
+function renderModel() {
+  const m = INFO.model, p = $('#pane-model');
+  p.replaceChildren();
+  p.append(el('h3', null, 'At a glance'));
+  const cards = el('div', 'cards');
+  const lin = m.layers.filter(l => l.kind === 'linear attention'), full = m.layers.filter(l => l.kind !== 'linear attention');
+  const mlpParams = m.layers.reduce((s, l) => s + l.tensors.filter(t => t.name.startsWith('mlp.')).reduce((a, t) => a + t.params, 0), 0);
+  const mixLin = lin.reduce((s, l) => s + l.tensors.filter(t => t.name.startsWith('linear_attn.')).reduce((a, t) => a + t.params, 0), 0);
+  const mixFull = full.reduce((s, l) => s + l.tensors.filter(t => t.name.startsWith('self_attn.')).reduce((a, t) => a + t.params, 0), 0);
+  [[mil(m.text_params), 'parameters used for text'], [mb(m.bytes_per_token_int8), 'int8 weights read for every token'],
+   ['24', '18 linear-attention + 6 full-attention layers'], [mil(m.config.vocabulary), 'vocabulary (output layer rows)']]
+    .forEach(([v, k]) => { const c = el('div', 'card'); c.append(el('div', 'v', v), el('div', 'k', k)); cards.append(c); });
+  p.append(cards);
+
+  p.append(el('h3', null, 'Where the parameters are'));
+  const parts = [['embedding = output layer (tied)', m.embedding_params, 'var(--head)'], ['MLPs', mlpParams, 'var(--mlp)'],
+                 ['linear attention', mixLin, 'var(--lin)'], ['full attention', mixFull, 'var(--attn)']];
+  const tot = parts.reduce((s, x) => s + x[1], 0);
+  const st = el('div', 'stack');
+  parts.forEach(([n, v, c]) => { const s = el('span'); s.style.width = (100 * v / tot) + '%'; s.style.background = c; s.title = `${n}: ${mil(v)}`; st.append(s); });
+  p.append(st);
+  const t = el('table');
+  parts.forEach(([n, v, c]) => { const r = t.insertRow(); const d = el('span', 'dot'); d.style.background = c; d.style.display = 'inline-block'; d.style.marginRight = '6px';
+    const a = r.insertCell(); a.append(d, n); const b = r.insertCell(); b.className = 'r'; b.textContent = mil(v); const e = r.insertCell(); e.className = 'r'; e.textContent = fmt(100 * v / tot) + '%'; });
+  p.append(t);
+  p.append(el('div', 'note', 'Not loaded by this engine: ' + Object.entries(m.unused).map(([k, v]) => `${k} ${mil(v)}`).join(', ') + '.'));
+
+  p.append(el('h3', null, 'Configuration'));
+  const ct = el('table');
+  Object.entries(m.config).forEach(([k, v]) => { const r = ct.insertRow(); r.insertCell().textContent = k; r.insertCell().textContent = v; });
+  p.append(ct);
+
+  p.append(el('h3', null, 'Layers'));
+  p.append(el('div', 'note', 'Click a layer for its weight matrices. Each token passes through all 24, top to bottom.'));
+  const list = el('div'); list.id = 'layers';
+  m.layers.forEach(L => {
+    const r = el('div', 'layer'); r.tabIndex = 0; r.dataset.i = L.index;
+    r.style.setProperty('--c', L.kind === 'linear attention' ? 'var(--lin)' : 'var(--attn)');
+    r.append(el('span', 'mono', 'L' + L.index), el('span', null, L.kind), el('span', 'num', mil(L.params)));
+    const open = () => showLayer(L.index); r.onclick = open; r.onkeydown = e => { if (e.key === 'Enter') open(); };
+    list.append(r);
+    const d = el('div', 'hidden'); d.id = 'layer-' + L.index; list.append(d);
+  });
+  p.append(list);
+}
+
+function showLayer(i) {
+  const L = INFO.model.layers[i], d = $('#layer-' + i);
+  document.querySelectorAll('.layer').forEach(x => x.classList.toggle('sel', +x.dataset.i === i));
+  const wasOpen = !d.classList.contains('hidden');
+  document.querySelectorAll('[id^="layer-"]').forEach(x => x.classList.add('hidden'));
+  if (wasOpen) return;
+  d.replaceChildren(); d.classList.remove('hidden'); d.style.margin = '4px 0 10px';
+  const t = el('table');
+  const h = t.insertRow(); ['tensor', 'shape', 'params', 'int8 MB'].forEach((x, j) => { const c = el('th', j > 1 ? 'r' : null, x); h.append(c); });
+  L.tensors.forEach(T => { const r = t.insertRow(); const a = r.insertCell(); a.className = 'mono'; a.textContent = T.name;
+    r.insertCell().textContent = T.shape.join(' × '); const b = r.insertCell(); b.className = 'r'; b.textContent = mil(T.params);
+    const c = r.insertCell(); c.className = 'r'; c.textContent = fmt(T.int8_bytes / 1e6, 2); });
+  d.append(t, el('div', 'note', L.state));
+  const routine = L.kind === 'linear attention' ? 'lin_layer' : 'attn_layer';
+  const b = el('button', null, `Show ${routine} in the assembly`); b.onclick = () => openRoutine(routine);
+  d.append(b);
+  $('#layers').parentElement.scrollTop = d.offsetTop - 120;
+}
+
+// ------------------------------------------------------------------ assembly tab
+function hlLine(s) {
+  const esc = x => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  let code = s, com = '';
+  const k = s.indexOf('#');
+  if (k >= 0 && !/^\s*\.(ascii|asciz)/.test(s)) { code = s.slice(0, k); com = s.slice(k); }
+  let h = esc(code);
+  h = h.replace(/^([A-Za-z_][\w]*:|\d+:)/, '<span class="c-lab">$1</span>');
+  h = h.replace(/^(\s*(?:<span class="c-lab">[^<]*<\/span>)?\s*)(\.[a-z]+)/, '$1<span class="c-dir">$2</span>');
+  h = h.replace(/^(\s*(?:<span class="c-lab">[^<]*<\/span>)?\s*)([a-z][a-z0-9]*)(?=\s|$)/, '$1<span class="c-op">$2</span>');
+  h = h.replace(/\b([xy]mm\d+|r[a-ds]x|r[sd]i|r[sb]p|r\d+[dwb]?|e[a-ds]x|e[sd]i|e[sb]p|rip|[a-d]l)\b/g, '<span class="c-reg">$1</span>');
+  h = h.replace(/(^|[^\w#])(-?(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:e-?\d+)?))\b/g, '$1<span class="c-num">$2</span>');
+  return h + (com ? '<span class="c-com">' + esc(com) + '</span>' : '');
+}
+function renderAsm() {
+  const a = INFO.asm, code = $('#code');
+  code.innerHTML = a.source.split('\n').map((l, i) => `<span class="ln" id="L${i + 1}"><span class="n">${i + 1}</span>${hlLine(l)}</span>`).join('');
+  const rl = $('#routines');
+  a.routines.forEach(r => { const b = el('button', null, r.name); b.dataset.name = r.name; b.title = r.about; b.onclick = () => openRoutine(r.name); rl.append(b); });
+  $('#about').textContent = 'Select a routine above.';
+}
+function openRoutine(name, related) {
+  setTab('asm');
+  const r = INFO.asm.routines.find(x => x.name === name); if (!r) return;
+  document.querySelectorAll('#routines button').forEach(b => { b.classList.toggle('sel', b.dataset.name === name); b.classList.toggle('rel', !!related && related.includes(b.dataset.name) && b.dataset.name !== name); });
+  document.querySelectorAll('#code .ln.hl').forEach(x => x.classList.remove('hl'));
+  for (let i = r.start; i <= r.end; i++) { const x = document.getElementById('L' + i); if (x) x.classList.add('hl'); }
+  const about = $('#about'); about.replaceChildren();
+  about.append(el('b', 'mono', r.name), document.createTextNode(`  lines ${r.start}–${r.end} · ${r.about}`));
+  if (related && related.length > 1) about.append(el('div', 'note', 'Also involved (outlined): ' + related.filter(x => x !== name).join(', ')));
+  const target = document.getElementById('L' + r.start), code = $('#code');
+  code.scrollTop = target.offsetTop - code.offsetTop - 8;
+}
+function setTab(t) {
+  $('#tab-model').setAttribute('aria-selected', t === 'model'); $('#tab-asm').setAttribute('aria-selected', t === 'asm');
+  $('#pane-model').classList.toggle('hidden', t !== 'model'); $('#pane-asm').classList.toggle('hidden', t !== 'asm');
+}
+$('#tab-model').onclick = () => setTab('model'); $('#tab-asm').onclick = () => setTab('asm');
+
+// ------------------------------------------------------------------ token inspector
+function renderInspector(i) {
+  const T = tokens[i]; if (!T) return;
+  const s = T.stats, p = $('#insp');
+  p.replaceChildren();
+  const title = el('h3'); title.append(`Token ${T.index + 1} of this reply: `);
+  const tt = el('span', 'chip', T.token); tt.style.fontSize = '13px'; title.append(tt, el('span', 'note', `  id ${T.id} · position ${T.pos}`));
+  p.append(title);
+  if (s.prefill_step) p.append(el('div', 'note', 'First token of the reply: its candidates come from the last step of reading your prompt.'));
+
+  p.append(el('h3', null, 'What the model considered'));
+  p.append(el('div', 'note', s.temp > 0
+    ? `Bar: probability over all 248,320 tokens. Yellow line: chance of being picked after temperature ${s.temp.toFixed(2)}, top-k 20 and top-p 0.8 (kept ${s.kept} of 20).`
+    : 'Bar: probability over all 248,320 tokens. Temperature 0: the most likely token is always picked.'));
+  const head = el('div', 'cand head'); ['#', 'token', 'probability', 'model', 'pick'].forEach(x => head.append(el('span', x === 'model' || x === 'pick' ? 'num' : null, x))); p.append(head);
+  s.candidates.forEach((c, j) => {
+    const r = el('div', 'cand' + (c.id === T.id ? ' chosen' : '') + (c.kept ? '' : ' cut'));
+    const bar = el('div', 'bar'); const a = el('i'); a.style.width = (100 * c.p) + '%'; const b = el('i', 's'); b.style.width = (100 * c.p_sample) + '%'; bar.append(a, b);
+    const name = el('span', 't', c.text); name.title = `id ${c.id}, logit ${c.logit.toFixed(3)}`;
+    r.append(el('span', 'num', j + 1), name, bar, el('span', 'num', fmt(100 * c.p) + '%'), el('span', 'num', c.p_sample ? fmt(100 * c.p_sample) + '%' : '–'));
+    p.append(r);
+  });
+
+  const total = s.us.reduce((a, b) => a + b, 0);
+  p.append(el('h3', null, `Where the time went: ${fmt(total / 1000, 1)} ms for this step`));
+  p.append(el('div', 'note', 'Measured inside the assembly with the CPU cycle counter (rdtsc). Click a row to see the code.'));
+  const st = el('div', 'stack');
+  s.us.forEach((u, k) => { const x = el('span'); x.style.width = (100 * u / total) + '%'; x.style.background = SEC_COLOR[k]; x.title = INFO.asm.sections[k]; st.append(x); });
+  p.append(st);
+  s.us.map((u, k) => [u, k]).sort((a, b) => b[0] - a[0]).forEach(([u, k]) => {
+    const r = el('div', 'sec'); r.tabIndex = 0;
+    const d = el('span', 'dot'); d.style.background = SEC_COLOR[k];
+    r.append(d, el('span', null, INFO.asm.sections[k]), el('span', 'num', fmt(u / 1000, 2) + ' ms'), el('span', 'num', fmt(100 * u / total) + '%'));
+    const go = () => { const rel = INFO.asm.section_routines[k]; openRoutine(rel[0], rel); };
+    r.onclick = go; r.onkeydown = e => { if (e.key === 'Enter') go(); };
+    p.append(r);
+  });
+  p.append(el('div', 'note', 'The matrix multiplies (projections, MLP, output layer) read 846 MB of weights per token, so memory bandwidth sets the speed.'));
+
+  p.append(el('h3', null, 'Hidden-state size after each layer'));
+  p.append(el('div', 'note', 'Length (L2 norm) of the 1024-number vector that carries this token through the network. Click a bar for that layer.'));
+  const nb = el('div', 'norms'), mx = Math.max(...s.xnorm);
+  s.xnorm.forEach((v, l) => { const b = el('div'); b.style.height = (100 * v / mx) + '%'; b.style.background = l % 4 === 3 ? 'var(--attn)' : 'var(--lin)'; b.title = `layer ${l}: ${v.toFixed(2)}`;
+    b.onclick = () => { setTab('model'); showLayer(l); }; nb.append(b); });
+  p.append(nb);
+  const lg = el('div', 'legend'); const l1 = el('span', null, 'linear attention'); l1.style.setProperty('--c', 'var(--lin)'); const l2 = el('span', null, 'full attention'); l2.style.setProperty('--c', 'var(--attn)');
+  lg.append(l1, l2, el('span', null, 'layer 0 → 23, left to right')); lg.lastChild.style.setProperty('--c', 'transparent');
+  p.append(lg);
+}
+function select(i, user) {
+  if (user) follow = (i === tokens.length - 1 && busy);
+  selected = i;
+  document.querySelectorAll('.tok.sel').forEach(x => x.classList.remove('sel'));
+  const span = document.querySelector(`.tok[data-i="${i}"]`); if (span) span.classList.add('sel');
+  $('#follow').textContent = busy ? (follow ? 'following live' : 'paused: click the last word to follow') : '';
+  renderInspector(i);
+}
+
+// ------------------------------------------------------------------ chat
+async function send() {
+  const text = $('#input').value.trim(); if (!text || busy) return;
+  $('#input').value = ''; busy = true; follow = true; $('#send').disabled = true; $('#reset').disabled = true;
+  const msgs = $('#msgs');
+  msgs.append(el('div', 'msg user', text));
+  const bot = el('div', 'msg bot'), body = el('div'), meta = el('div', 'meta', 'reading your prompt…');
+  bot.append(body, meta); msgs.append(bot);
+  const scroll = () => { const c = $('#chat-scroll'); c.scrollTop = c.scrollHeight; };
+  scroll();
+  try {
+    const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: text, temperature: +$('#temp').value }) });
+    if (!res.ok) throw new Error(await res.text());
+    const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
+    while (true) {
+      const { value, done } = await reader.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let k;
+      while ((k = buf.indexOf('\n\n')) >= 0) {
+        const line = buf.slice(0, k); buf = buf.slice(k + 2);
+        if (!line.startsWith('data: ')) continue;
+        const ev = JSON.parse(line.slice(6));
+        if (ev.type === 'start') {
+          if (ev.reset) msgs.insertBefore(el('div', 'note', 'Context was full: started a new conversation.'), bot.previousSibling);
+          const d = el('details', 'prompt'); d.append(el('summary', null, `prompt sent to the model: ${ev.prompt_tokens} tokens (chat template included)`));
+          ev.prompt_pieces.forEach(x => d.append(el('span', 'chip', x.replace(/\n/g, '↵'))));
+          bot.insertBefore(d, meta);
+        } else if (ev.type === 'token') {
+          const i = tokens.length; tokens.push(ev);
+          const span = el('span', 'tok', ev.stop ? '' : ev.piece); span.dataset.i = i; span.tabIndex = -1;
+          if (ev.stop) { span.textContent = ' ⏎'; span.title = 'end of reply (' + ev.token + ')'; span.style.color = 'var(--faint)'; }
+          span.onclick = () => select(i, true);
+          body.append(span);
+          if (follow) select(i);
+          meta.textContent = `${ev.index + 1} tokens…`;
+          $('#b-ctx').textContent = ev.pos + 1;
+          scroll();
+        } else if (ev.type === 'done') {
+          meta.textContent = `${ev.tokens} tokens · first token ${ev.first_token_s.toFixed(2)} s · ${ev.tok_per_s.toFixed(1)} tokens/s`;
+          $('#b-speed').textContent = ev.tok_per_s.toFixed(1) + ' tok/s'; $('#b-ctx').textContent = ev.context_used;
+        }
+      }
+    }
+  } catch (e) {
+    meta.textContent = 'Error: ' + e.message;
+  }
+  busy = false; $('#send').disabled = false; $('#reset').disabled = false; $('#follow').textContent = ''; $('#input').focus();
+}
+$('#send').onclick = send;
+$('#input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+$('#temp').oninput = () => $('#temp-v').textContent = (+$('#temp').value).toFixed(2);
+$('#reset').onclick = async () => {
+  if (busy) return;
+  await fetch('/api/reset', { method: 'POST', body: '{}' });
+  $('#msgs').replaceChildren(el('div', 'note', 'New conversation: the model no longer sees earlier messages.'));
+  $('#b-ctx').textContent = '0';
+};
+
+fetch('/api/info').then(r => r.json()).then(j => { INFO = j; $('#b-thr').textContent = j.model.threads; renderModel(); renderAsm(); });
+</script>
+</body>
+</html>
